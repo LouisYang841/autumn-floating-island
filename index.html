@@ -46,8 +46,14 @@
     @media(max-width:355px){.status{display:none}.time-panel{right:10px;top:69px;width:134px}.time-dial{width:132px;height:132px}.time-clock{font-size:23px}.hero h1{font-size:24px}}
     @media(prefers-reduced-motion:reduce){button{transition:none}body{transition:none}}
   </style>
+  <!--
+    Optional: the page imports three.js through relative paths, so this import map
+    is NOT required. It only keeps bare specifiers working if more addons are added.
+    Leaving the import map out of the critical path is what makes the page run on
+    browsers without import-map support (iOS < 16.4, older WeChat/QQ WebViews……).
+  -->
   <script type="importmap">
-  {"imports":{"three":"./vendor/three.module.js","three/addons/":"./vendor/addons/"}}
+  {"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}
   </script>
 </head>
 <body>
@@ -76,14 +82,91 @@
   </section>
   <div class="footer-hint"><div class="hint-icon">↔</div><div><strong>探索这座小岛</strong>鼠标拖拽旋转 · 滚轮缩放</div></div>
   <div class="loading" id="loading">正在搭建方块世界…</div>
+  <script nomodule>
+    document.getElementById('loading').innerHTML='<strong>浏览器版本过旧</strong><br>这个页面需要支持 ES 模块的浏览器（Chrome 89+ / Safari 15+ / 新版微信）。请换用系统浏览器或 Chrome 打开。';
+    document.getElementById('loading').classList.add('error');
+  </script>
   <script>
-    // Three.js is bundled locally, so this only fires if the files failed to load.
-    window.__voxelReady = false;
-    setTimeout(()=>{if(!window.__voxelReady){const l=document.getElementById('loading');l.classList.add('error');l.textContent='Three.js 资源加载失败。请刷新页面重试（three.js 已随站点离线打包）。';}},9000);
+    // three.js ships with the site, so a failure here means one of three things:
+    // no WebGL2, no ES-module support, or the engine files never arrived over the
+    // network. Each case gets its own message instead of the old catch-all
+    // "Three.js 资源加载失败", which used to appear on slow phones even when the
+    // scene was simply still compiling its shaders.
+    (function () {
+      window.__voxelReady = false;
+      window.__voxelState = 'loading'; // loading -> booted (engine parsed) -> ready
+      var box = document.getElementById('loading');
+      var timers = [];
+      function show(html) {
+        if (!box || !box.parentNode) return;
+        box.classList.remove('off');
+        box.classList.add('error');
+        box.innerHTML = html;
+      }
+      function fail(title, detail) {
+        if (window.__voxelState === 'ready') return;
+        window.__voxelState = 'failed';
+        timers.forEach(clearTimeout);
+        show('<strong>' + title + '</strong>' +
+          (detail ? '<br><span style="opacity:.72;word-break:break-word">' + detail + '</span>' : '') +
+          '<br><button type="button" onclick="location.reload()" style="margin-top:10px;padding:7px 15px;border-radius:9px;border:1px solid #d8b8a2;background:#fffaf3;color:#805848;font:inherit;font-weight:700;cursor:pointer">重新加载</button>');
+      }
+      window.__voxelFail = fail;
+      // 1) Ancient engines that cannot even parse ES modules.
+      if (!('noModule' in HTMLScriptElement.prototype)) {
+        fail('浏览器版本过旧', '需要支持 ES 模块的浏览器：Chrome 89+ / Safari 15+ / 新版微信或系统浏览器。');
+        return;
+      }
+      // 2) three.js r180 requires WebGL2. Probe it so the message is actionable
+      //    (in-app browsers such as WeChat sometimes disable WebGL entirely).
+      var gl2 = null;
+      try { gl2 = document.createElement('canvas').getContext('webgl2'); } catch (e) {}
+      if (!gl2) {
+        fail('这台设备没能启用 WebGL2',
+          '请在浏览器设置中开启「硬件加速 / WebGL」，或改用较新的 Chrome / Safari / 系统浏览器直接打开本页（部分 App 内置浏览器会关闭 WebGL）。');
+        return;
+      }
+      // Free the probe context again: low-end GPUs only allow a handful of them.
+      try { var lose = gl2.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch (e) {}
+      // 3) Surface the real error instead of guessing.
+      window.addEventListener('error', function (event) {
+        if (window.__voxelState === 'ready') return;
+        var target = event.target;
+        if (target && target !== window && target.tagName === 'SCRIPT') {
+          fail('Three.js 文件没能下载完',
+            '加载失败：' + (target.src || '模块脚本') + '（网络被拦截或超时，刷新一次通常就好）');
+        } else if (event.message) {
+          fail('3D 场景启动时出错', event.message);
+        }
+      }, true);
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event.reason && (event.reason.message || event.reason);
+        fail('3D 场景启动时出错', String(reason || '未知错误'));
+      });
+      // 4) Slow network: reassure first, only diagnose after 24s.
+      timers.push(setTimeout(function () {
+        if (window.__voxelState !== 'loading' && window.__voxelState !== 'booted') return;
+        show(window.__voxelState === 'booted'
+          ? '3D 引擎已就绪，正在编译画面…<br><span style="opacity:.72">低端设备首次打开约需十几秒</span>'
+          : '正在下载 3D 引擎…<br><span style="opacity:.72">网络较慢时会久一点，请稍候</span>');
+      }, 6000));
+      timers.push(setTimeout(function () {
+        if (window.__voxelState === 'ready' || window.__voxelState === 'failed') return;
+        if (window.__voxelState === 'booted') {
+          fail('画面还没渲染出来', '这台设备的 WebGL 性能可能不足（场景体积较大）。可刷新重试，或换用 Chrome、关闭省电模式后再试。');
+        } else {
+          fail('Three.js 资源加载失败', '引擎文件在 24 秒内没有加载完成，通常是网络问题（GitHub Pages 在国内偶尔很慢）或被插件拦截，刷新一次通常就好。');
+        }
+      }, 24000));
+    })();
   </script>
   <script type="module">
-    import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    // Relative paths on purpose: no import map needed, so old WebViews that
+    // cannot resolve bare specifiers ("three") still boot the scene.
+    import * as THREE from './vendor/three.module.min.js';
+    import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
+    // The engine parsed and evaluated: any later failure is a runtime problem.
+    window.__voxelState = 'booted';
     // A camera-following screen-space tilt-shift replaces the old depth-texture DOF.
     // The gradient backdrop is rendered into the scene so post effects never reveal black.
     const canvas=document.getElementById('scene');
@@ -907,7 +990,7 @@ for(let k=0;k<30;k++){
       }
       updateTiltFocus();
       renderWithTiltShift();
-      if(!window.__voxelReady){window.__voxelReady=true;loading.classList.add('off');setTimeout(()=>loading.remove(),600);}
+      if(!window.__voxelReady){window.__voxelReady=true;window.__voxelState='ready';loading.classList.remove('error');loading.classList.add('off');setTimeout(()=>loading.remove(),600);}
     });
   </script>
 </body>
